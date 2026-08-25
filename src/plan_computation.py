@@ -58,4 +58,75 @@ def generate_photo_plan_on_grid(
     Returns:
         Scan plan as a list of waypoints.
     """
-    raise NotImplementedError()
+    distance_x, distance_y = compute_distance_between_images(camera, dataset_spec)
+    speed = compute_speed_during_photo_capture(camera, dataset_spec)
+
+    num_x = math.ceil(dataset_spec.scan_dimension_x / distance_x)
+    num_y = math.ceil(dataset_spec.scan_dimension_y / distance_y)
+
+    spacing_x = dataset_spec.scan_dimension_x / num_x
+    spacing_y = dataset_spec.scan_dimension_y / num_y
+
+    x_positions = [(i + 0.5) * spacing_x for i in range(num_x)]
+    y_positions = [(j + 0.5) * spacing_y for j in range(num_y)]
+
+    waypoints = []
+    for row_idx, y in enumerate(y_positions):
+        row_x_positions = x_positions if row_idx % 2 == 0 else list(reversed(x_positions))
+        for x in row_x_positions:
+            waypoints.append(Waypoint(x=x, y=y, z=dataset_spec.height, speed=speed))
+
+    return waypoints
+
+
+def compute_time_between_waypoints(
+    waypoint1: Waypoint, waypoint2: Waypoint, max_speed: float = 16.0, max_acceleration: float = 3.5
+) -> float:
+    """Compute the time to travel between two waypoints using a trapezoidal/triangular speed profile.
+
+    The drone starts and ends each leg at the waypoint's photo-capture speed, accelerating
+    up to max_speed (if there's room) before decelerating back down for the next photo.
+
+    Args:
+        waypoint1: starting waypoint.
+        waypoint2: ending waypoint.
+        max_speed: maximum drone speed (m/s).
+        max_acceleration: maximum drone acceleration (m/s^2).
+
+    Returns:
+        Time to travel between the two waypoints (in seconds).
+    """
+    distance = math.sqrt(
+        (waypoint2.x - waypoint1.x) ** 2
+        + (waypoint2.y - waypoint1.y) ** 2
+        + (waypoint2.z - waypoint1.z) ** 2
+    )
+    v0 = waypoint1.speed
+
+    distance_needed_for_full_trapezoid = (max_speed**2 - v0**2) / max_acceleration
+
+    if distance >= distance_needed_for_full_trapezoid:
+        t_accel = (max_speed - v0) / max_acceleration
+        d_accel = (max_speed**2 - v0**2) / (2 * max_acceleration)
+        d_cruise = distance - 2 * d_accel
+        t_cruise = d_cruise / max_speed
+        return 2 * t_accel + t_cruise
+    else:
+        v_peak = math.sqrt(v0**2 + max_acceleration * distance)
+        t_accel = (v_peak - v0) / max_acceleration
+        return 2 * t_accel
+
+
+def compute_total_flight_time(waypoints: T.List[Waypoint]) -> float:
+    """Compute the total time to fly through all waypoints in order.
+
+    Args:
+        waypoints: ordered list of waypoints.
+
+    Returns:
+        Total flight time (in seconds), summing the time for each leg.
+    """
+    total_time = 0.0
+    for i in range(len(waypoints) - 1):
+        total_time += compute_time_between_waypoints(waypoints[i], waypoints[i + 1])
+    return total_time
